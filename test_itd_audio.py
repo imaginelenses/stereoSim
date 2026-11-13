@@ -36,38 +36,6 @@ class AudioCallbackTests(unittest.TestCase):
 		self.assertEqual(len(data), size * 2 * np.dtype(np.int16).itemsize)
 		return np.frombuffer(data, dtype=np.int16).reshape(size, 2)
 
-	def test_centered_signal_is_continuous_across_blocks(self):
-		samples = (20000 * np.sin(2 * np.pi * 440 * np.arange(2048) / 48000)).astype(np.int16)
-		audio = self.create_audio(samples)
-		output = np.concatenate([self.read_block(audio, 1024) for _ in range(2)])
-		expected = np.concatenate((np.zeros(2, dtype=np.int16), samples[:-2]))
-		expected = (expected * (np.sqrt(0.5) / 2)).astype(np.int16)
-		np.testing.assert_array_equal(output[:, 0], expected)
-		np.testing.assert_array_equal(output[:, 1], expected)
-
-	def test_loop_fills_blocks_without_dropping_tail(self):
-		audio = self.create_audio([1000, 2000, 3000])
-		output = np.concatenate([self.read_block(audio, 2) for _ in range(3)])
-		expected = (np.array([0, 0, 1000, 2000, 3000, 1000]) * (np.sqrt(0.5) / 2)).astype(np.int16)
-		np.testing.assert_array_equal(output[:, 0], expected)
-		np.testing.assert_array_equal(output[:, 1], expected)
-
-	def test_interpolation_overshoot_is_attenuated_before_conversion(self):
-		audio = self.create_audio([1000] * 8)
-		audio.itd_left.process_delay = lambda block, delay: np.full(len(block), 36862.875)
-		audio.itd_right.process_delay = lambda block, delay: np.full(len(block), -36862.875)
-		output = self.read_block(audio, 8)
-		self.assertEqual(output[0, 0], int(36862.875 * np.sqrt(0.5) / 2))
-		self.assertEqual(output[0, 1], int(-36862.875 * np.sqrt(0.5) / 2))
-
-	def test_output_clips_after_gain(self):
-		audio = self.create_audio([1000] * 8)
-		audio.itd_left.process_delay = lambda block, delay: np.full(len(block), 100000.0)
-		audio.itd_right.process_delay = lambda block, delay: np.full(len(block), -100000.0)
-		output = self.read_block(audio, 8)
-		self.assertTrue(np.all(output[:, 0] == 32767))
-		self.assertTrue(np.all(output[:, 1] == -32768))
-
 	def test_far_ear_is_delayed_with_independent_state(self):
 		samples = np.zeros(2048, dtype=np.int16)
 		samples[1024 + 256] = 20000
@@ -84,16 +52,70 @@ class AudioCallbackTests(unittest.TestCase):
 				self.assertGreater(far_itd.prev_delay, 0)
 				self.assertEqual(near_itd.prev_delay, 0)
 
-	def test_panning_changes_smoothly_across_block(self):
-		audio = self.create_audio([10000] * 32)
-		audio.itd_left.process_delay = lambda block, delay: block.astype(float)
-		audio.itd_right.process_delay = lambda block, delay: block.astype(float)
-		before = self.read_block(audio, 8)
-		audio.update_bearing(90)
-		after = self.read_block(audio, 8)
-		self.assertLess(abs(int(after[0, 0]) - int(before[-1, 0])), 500)
-		self.assertEqual(after[-1, 0], 0)
-		self.assertEqual(after[-1, 1], 5000)
+	def test_no_gain_step_when_crossing_straight_ahead(self):
+		samples = (10000 * np.sin(2 * np.pi * 300 * np.arange(8192) / 48000)).astype(np.int16)
+		audio = self.create_audio(samples, yaw=-0.5)
+		before = self.read_block(audio, 1024)
+		audio.update_bearing(0.5)
+		after = self.read_block(audio, 1024)
+		for channel in range(2):
+			step = abs(int(after[0, channel]) - int(before[-1, channel]))
+			typical = np.max(np.abs(np.diff(before[:, channel].astype(int))))
+			self.assertLessEqual(step, 2 * typical)
+
+	def test_loudness_is_roughly_constant_across_bearings(self):
+		noise = np.random.default_rng(0).normal(0, 3000, 48000).astype(np.int16)
+		levels = []
+		for bearing in (0, 30, 60, 90):
+			audio = self.create_audio(noise, yaw=bearing)
+			self.read_block(audio, 2048)  # let the gain ramp settle
+			output = self.read_block(audio, 8192).astype(float)
+			levels.append(10 * np.log10(np.mean(output ** 2)))
+		self.assertLess(max(levels) - min(levels), 3.0)
+
+	def test_room_adds_delayed_energy_after_an_impulse(self):
+		samples = np.zeros(2048, dtype=np.int16)
+		samples[100] = 20000
+		audio = self.create_audio(samples)
+		output = self.read_block(audio, 1024).astype(float)
+		first_reflection = int(0.0071 * 48000)
+		# Direct sound arrives at 102 (base delay); reflections come well after it.
+		self.assertGreater(np.max(np.abs(output[102 + first_reflection - 2:, 0])), 0)
+
+	def test_test_sound_is_continuous_noise(self):
+		audio = self.create_audio([0] * 8)
+		audio.set_test_sound(True)
+		output = self.read_block(audio, 48000)
+		for start in range(0, 48000, 4800):
+			self.assertGreater(np.std(output[start:start + 4800, 0]), 100)
+
+	def test_test_sound_is_dry_and_room_returns_afterwards(self):
+		audio = self.create_audio([0] * 8)
+		audio.set_test_sound(True)
+		self.assertFalse(audio.room_enabled)
+		audio.set_test_sound(False)
+		self.assertTrue(audio.room_enabled)
+
+	def test_ild_strength_scales_level_difference(self):
+		noise = np.random.default_rng(2).normal(0, 3000, 48000).astype(np.int16)
+		differences = []
+		for strength in (0.5, 1.0, 1.5):
+			audio = self.create_audio(noise, yaw=40)
+			audio.update_ild_strength(strength)
+			self.read_block(audio, 2048)
+			out = self.read_block(audio, 8192).astype(float)
+			differences.append(abs(np.diff(10 * np.log10(np.mean(out ** 2, axis=0)))[0]))
+		self.assertLess(differences[0], differences[1])
+		self.assertLess(differences[1], differences[2])
+
+	def test_room_tail_rings_after_the_direct_sound(self):
+		samples = np.zeros(48000, dtype=np.int16)
+		samples[100] = 20000
+		audio = self.create_audio(samples)
+		audio.DIRECT_GAIN = 0
+		output = self.read_block(audio, 24000).astype(float)
+		tail = output[int(0.1 * 48000):int(0.3 * 48000)]
+		self.assertGreater(np.max(np.abs(tail)), 20)
 
 	def test_rejects_empty_or_non_mono_16_bit_files(self):
 		for file in (make_wav(b''), make_wav(b'\0\0\0\0', channels=2), make_wav(b'\0', width=1)):

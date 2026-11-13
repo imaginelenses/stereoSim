@@ -14,10 +14,15 @@ from matplotlib.offsetbox import AnnotationBbox, OffsetImage
 
 
 from audio import Audio
+from calibration import (
+    DEFAULT_HEAD_RADIUS,
+    DEFAULT_ILD_STRENGTH,
+    make_trials, calibrate, load_profile, save_profile,
+)
 
 
-audio = Audio("./author.wav")
-# audio = Audio("./piano.wav")
+# audio = Audio("./author.wav")
+audio = Audio("./piano.wav")
 
 root = tk.Tk()
 root.title("Hello App")
@@ -76,6 +81,16 @@ def update_plot(val):
 bearing = 0
 update_plot(bearing)
 
+calibrating = False
+
+
+def on_bearing(val):
+    update_plot(val)
+    # While calibrating the slider is the user's answer, so it must not move the sound.
+    if not calibrating:
+        audio.update_bearing(float(val))
+
+
 ttk.Label(
   frame, 
   text="Move the slider to change the direction of the sound"
@@ -85,26 +100,132 @@ slider = ttk.Scale(
   value=bearing,
   orient=tk.HORIZONTAL,
   length=350,  # Set the length of the slider
-  command=lambda val: (update_plot(val), audio.update_bearing(float(val)))
+  command=on_bearing
   )
 
 slider.grid(column=0, row=2)
 
 def reset():
-    update_plot(0)
-    audio.update_bearing(0)
-
-    # Move slider 
     slider.set(0)
+    on_bearing(0)
 
 ttk.Button(
     frame, text="Reset",
     command=reset
     ).grid(column=0, row=3)
 
+
+# --- Personalization -------------------------------------------------------
+
+personalize = ttk.LabelFrame(frame, text="Personalize", padding=8)
+personalize.grid(column=0, row=4, pady=(10, 0), sticky="ew")
+
+head_radius, ild_strength = load_profile()
+audio.update_head_radius(head_radius)
+audio.update_ild_strength(ild_strength)
+
+
+def save_current():
+    save_profile(audio.head_radius, audio.ild_strength)
+
+
+status = tk.StringVar(
+    value="Not sounding right? Press Calibrate to tune the sound to you.")
+ttk.Label(
+    personalize, textvariable=status, wraplength=350, justify="center"
+    ).grid(column=0, row=0, columnspan=3, pady=6)
+
+calibrate_button = ttk.Button(personalize, text="Calibrate")
+calibrate_button.grid(column=0, row=1, columnspan=2)
+next_button = ttk.Button(personalize, text="Next", state="disabled")
+next_button.grid(column=2, row=1)
+
+TRIAL_COUNT = 10
+trials, guesses = [], []
+previous_values = (DEFAULT_HEAD_RADIUS, DEFAULT_ILD_STRENGTH)
+
+
+def set_personal_values(radius, strength):
+    audio.update_head_radius(radius)
+    audio.update_ild_strength(strength)
+
+
+def begin_trial():
+    # Sound first, then the slider: the slider only records the answer
+    trial = trials[len(guesses)]
+    audio.update_bearing(trial.angle)
+    slider.set(0)
+    on_bearing(0)
+    status.set(
+        f"Sound {len(guesses) + 1} of {len(trials)}: move the slider to where "
+        "it seems to come from, then press Next.")
+
+
+def end_calibration(message):
+    global calibrating
+    calibrating = False
+    audio.set_test_sound(False)
+    slider.set(0)
+    on_bearing(0)
+    next_button.state(["disabled"])
+    calibrate_button.config(text="Calibrate", command=start_calibration)
+    status.set(message)
+
+
+def show_report(text):
+    window = tk.Toplevel(root)
+    window.title("Calibration report")
+    box = tk.Text(window, width=62, height=min(30, text.count("\n") + 2), wrap="word")
+    box.insert("1.0", text)
+    box.config(state="disabled")
+    box.pack(padx=10, pady=10)
+    ttk.Button(window, text="Close", command=window.destroy).pack(pady=(0, 10))
+
+
+def start_calibration():
+    global calibrating, trials, guesses, previous_values
+    calibrating = True
+    trials, guesses = make_trials(TRIAL_COUNT), []
+    previous_values = (audio.head_radius, audio.ild_strength)
+
+    # Always start from the default listener so every calibration is independent
+    set_personal_values(DEFAULT_HEAD_RADIUS, DEFAULT_ILD_STRENGTH)
+    audio.set_test_sound(True)
+    next_button.state(["!disabled"])
+    calibrate_button.config(text="Cancel", command=cancel_calibration)
+    begin_trial()
+
+
+def cancel_calibration():
+    set_personal_values(*previous_values)
+    end_calibration("Calibration cancelled. Your previous setting is kept.")
+
+
+def next_trial():
+    guesses.append(float(slider.get()))
+    if len(guesses) < len(trials):
+        begin_trial()
+        return
+
+    result = calibrate(trials, guesses)
+    if result.head_radius is None:
+        set_personal_values(*previous_values)
+        message = ("Your answers weren't consistent enough to tune the sound. "
+                   "Your previous setting is kept.")
+    else:
+        set_personal_values(result.head_radius, result.ild_strength)
+        save_current()
+        message = "Done! The sound is now tuned to you. See the report for details."
+    end_calibration(message)
+    show_report(result.report)
+
+
+calibrate_button.config(command=start_calibration)
+next_button.config(command=next_trial)
+
 ttk.Button(
     frame, text="Quit", command=root.destroy
-    ).grid(column=0, row=4)
+    ).grid(column=0, row=5, pady=(10, 0))
 
 audio.start()
 root.mainloop()
