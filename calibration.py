@@ -12,17 +12,22 @@ DEFAULT_ILD_STRENGTH = 1.0
 MIN_ILD_STRENGTH = 0.5
 MAX_ILD_STRENGTH = 1.5
 
-MIN_CORRELATION = 0.5  # Guesses less consistent than this are rejected
-SATURATION_ANGLE = 88.0  # Guesses at or beyond this are at the slider's end
-MIN_USABLE_TRIALS = 4
-
-# Every trial plays both cues together, as the app does, and the answers fit one
-# overall strength that scales the time and level cues together.
-Trial = namedtuple("Trial", "angle")
-TRIAL_RANGE = (15.0, 60.0)  # The level difference peaks near 61 degrees
-OUTLIER_ANGLE = 20.0  # Answers this far off the first fit are ignored
-MAX_OUTLIERS = 2
-MIN_STEP = 20.0  # Minimum angle change between consecutive trials
+# Each trial plays a reference at a known angle (shown to the listener), then
+# the same sound shifted by a small offset. The listener places the shifted
+# sound relative to the reference. Judging a change against an anchor is much
+# finer than placing a sound with no reference, and bias in where the reference
+# is heard cancels out. The answers fit one overall strength that scales the
+# time and level cues together.
+Trial = namedtuple("Trial", "reference offset")
+Trial.angle = property(lambda self: self.reference + self.offset)  # Shifted sound
+REFERENCE_RANGE = (25.0, 50.0)  # Magnitude; stays in front and off the extremes
+OFFSET_RANGE = (10.0, 20.0)  # Magnitude of the shift, above what is audible at the sides
+MAX_ANGLE = 60.0  # The level difference peaks near 61 degrees
+MIN_ANGLE = 10.0  # The shifted sound stays on the reference's side
+MIN_REFERENCE_STEP = 15.0  # Minimum change between consecutive references
+MIN_TRIALS = 4
+ANSWER_SPREAD = 8.0  # Assumed scatter (degrees) of one answer
+PRIOR_SPREAD = 0.3  # Assumed spread of listener strength around the default
 MIN_SCALE = MIN_HEAD_RADIUS / DEFAULT_HEAD_RADIUS
 MAX_SCALE = MAX_HEAD_RADIUS / DEFAULT_HEAD_RADIUS
 
@@ -30,49 +35,41 @@ PROFILE_PATH = Path(__file__).resolve().parent / "profile.json"
 
 
 def make_trials(count=10, rng=None):
-	"""Random lateral test bearings, all in front of the listener.
+	"""Random reference/offset pairs, all in front of the listener.
 
-	One angle per band across the range, split evenly between both sides, so no
-	trial is near straight ahead (hard to tell apart) or at the extremes.
-	Consecutive trials differ by at least MIN_STEP.
+	References are split evenly between both sides and never near straight ahead
+	or at the extremes. The shifted sound stays on the reference's side, and
+	consecutive references differ by at least MIN_REFERENCE_STEP.
 	"""
 	rng = rng or np.random.default_rng()
-	edges = np.linspace(*TRIAL_RANGE, count + 1)
+	edges = np.linspace(*REFERENCE_RANGE, count + 1)
 	for _ in range(1000):
 		magnitudes = [rng.uniform(a, b) for a, b in zip(edges[:-1], edges[1:])]
 		signs = [1] * (count // 2) + [-1] * (count // 2)
 		signs += [int(rng.choice([-1, 1]))] * (count % 2)
-		angles = rng.permutation(np.array(magnitudes) * rng.permutation(signs))
-		if np.all(np.abs(np.diff(angles)) >= MIN_STEP):
-			break
-	return [Trial(float(a)) for a in angles]
+		references = rng.permutation(np.array(magnitudes) * rng.permutation(signs))
+		if np.any(np.abs(np.diff(references)) < MIN_REFERENCE_STEP):
+			continue
+
+		trials = []
+		for reference in references:
+			side = np.sign(reference)
+			options = [
+				side * rng.uniform(*OFFSET_RANGE) * direction for direction in (-1, 1)]
+			options = [
+				o for o in options if MIN_ANGLE <= abs(reference + o) <= MAX_ANGLE
+				and np.sign(reference + o) == side]
+			if not options:
+				break
+			trials.append(Trial(float(reference), float(options[rng.integers(len(options))])))
+		else:
+			return trials
+	raise RuntimeError("Could not generate calibration trials")
 
 
 def _itd_shape(bearing):
 	rad = np.deg2rad(np.asarray(bearing, dtype=float))
 	return rad + np.sin(rad)
-
-
-def _fit_ratio(true_bearings, guessed_bearings, shape, limit=SATURATION_ANGLE):
-	"""Best fit k with shape(true) = k * shape(guess), or None if inconsistent.
-
-	Answers at the end of the slider are ignored: the true perceived angle may
-	lie beyond it, so they would bias the estimate.
-	"""
-	true_bearings = np.asarray(true_bearings, dtype=float)
-	guessed_bearings = np.asarray(guessed_bearings, dtype=float)
-	usable = np.abs(guessed_bearings) < limit
-	if np.count_nonzero(usable) < MIN_USABLE_TRIALS:
-		return None
-	true_shape = shape(true_bearings[usable])
-	guess_shape = shape(guessed_bearings[usable])
-
-	denominator = np.sum(guess_shape ** 2)
-	if denominator < 1e-9 or np.std(guess_shape) < 1e-9:
-		return None
-	if np.corrcoef(true_shape, guess_shape)[0, 1] < MIN_CORRELATION:
-		return None
-	return float(np.sum(true_shape * guess_shape) / denominator)
 
 
 def _expected_guess(bearings, shape, limit, ratio):
@@ -81,89 +78,90 @@ def _expected_guess(bearings, shape, limit, ratio):
 	return np.interp(shape(bearings) / ratio, shape(grid), grid)
 
 
+def _predicted_answers(references, tests, scale):
+	"""Answer of a listener who trusts the reference and hears the shift."""
+	return references + (
+		_expected_guess(tests, _itd_shape, 90.0, scale)
+		- _expected_guess(references, _itd_shape, 90.0, scale))
+
+
 @dataclass
 class CalibrationResult:
 	head_radius: float | None  # None: keep the previous value
 	ild_strength: float | None
-	mean_abs_error: float  # Before calibration
+	uncertainty: float | None  # One standard error of the fitted strength
 	scatter: float | None  # RMS spread of answers around the fitted model
-	sides_correct: int
+	direction_correct: int  # Answers that moved the right way from the reference
 	report: str
 
 
 def calibrate(trials, guesses):
 	"""Fit the listener's overall strength and describe how well answers matched."""
-	angles = np.array([t.angle for t in trials])
+	references = np.array([t.reference for t in trials])
+	tests = np.array([t.angle for t in trials])
+	offsets = tests - references
 	guesses = np.asarray(guesses, dtype=float)
-	errors = guesses - angles
+	shifts = guesses - references
+	direction_correct = int(np.sum(np.sign(shifts) == np.sign(offsets)))
 
-	ratio = _fit_ratio(angles, guesses, _itd_shape)
-	kept = np.ones(len(angles), dtype=bool)
-	scale, scatter = None, None
-	if ratio is not None:
-		# A slip of the hand shouldn't skew the fit: refit without the worst
-		# answers if they are far off the first fit.
-		first = np.clip(ratio, MIN_SCALE, MAX_SCALE)
-		residual = np.abs(guesses - _expected_guess(angles, _itd_shape, 90.0, first))
-		worst = np.argsort(residual)[::-1][:MAX_OUTLIERS]
-		kept[worst[residual[worst] > OUTLIER_ANGLE]] = False
-		refit = _fit_ratio(angles[kept], guesses[kept], _itd_shape)
-		if refit is None:
-			kept[:] = True
-		else:
-			ratio = refit
-		scale = float(np.clip(ratio, MIN_SCALE, MAX_SCALE))
+	scale = uncertainty = scatter = None
+	if len(trials) >= MIN_TRIALS and direction_correct > len(trials) / 2:
+		grid = np.linspace(MIN_SCALE, MAX_SCALE, 241)
+		cost = [
+			np.sum((guesses - _predicted_answers(references, tests, k)) ** 2) / ANSWER_SPREAD ** 2
+			+ ((k - 1.0) / PRIOR_SPREAD) ** 2
+			for k in grid]
+		scale = float(grid[int(np.argmin(cost))])
 
-		used = kept & (np.abs(guesses) < SATURATION_ANGLE)
-		expected = _expected_guess(angles[used], _itd_shape, 90.0, scale)
-		scatter = float(np.sqrt(np.mean(np.square(guesses[used] - expected))))
+		residuals = guesses - _predicted_answers(references, tests, scale)
+		scatter = float(np.sqrt(np.mean(residuals ** 2)))
+		sensitivity = (_predicted_answers(references, tests, scale + 0.01)
+			- _predicted_answers(references, tests, scale - 0.01)) / 0.02
+		information = np.sum(sensitivity ** 2) / max(scatter, 1.0) ** 2 + 1 / PRIOR_SPREAD ** 2
+		uncertainty = float(1 / np.sqrt(information))
 
 	result = CalibrationResult(
 		head_radius=None if scale is None else DEFAULT_HEAD_RADIUS * scale,
 		ild_strength=None if scale is None else DEFAULT_ILD_STRENGTH * scale,
-		mean_abs_error=float(np.mean(np.abs(errors))),
+		uncertainty=uncertainty,
 		scatter=scatter,
-		sides_correct=int(np.sum(np.sign(guesses) == np.sign(angles))),
+		direction_correct=direction_correct,
 		report="")
-	result.report = _format_report(angles, guesses, errors, result, scale, ratio, kept)
+	result.report = _format_report(trials, guesses, result, scale)
 	return result
 
 
 def _verdict(result):
 	if result.head_radius is None:
-		return ("Your answers were not consistent enough to tune the sound, so "
-			"nothing was changed. Try again with headphones in a quiet place.")
-	if result.scatter > 15:
-		return "Poor: your answers vary a lot. The result may not be reliable."
-	if result.scatter > 8:
+		return ("Your answers did not follow the changes in direction, so nothing "
+			"was changed. Try again with headphones in a quiet place.")
+	if result.uncertainty > 0.12:
+		return ("Low confidence: your answers were uneven, so the setting stays "
+			"close to the default. Repeating the calibration may help.")
+	if result.uncertainty > 0.08:
 		return "Fair: the sound was tuned, but your answers were a bit uneven."
 	return "Good: your answers were consistent, so the tuning should be reliable."
 
 
-def _format_report(angles, guesses, errors, result, scale, ratio, kept):
-	lines = ["Played   You said   Error"]
-	for angle, guess, error, keep in zip(angles, guesses, errors, kept):
-		lines.append(f"{angle:+6.0f}°{guess:+10.0f}°{error:+8.0f}°" + ("" if keep else "   (ignored)"))
-
-	abs_errors = np.abs(errors)
-	lines += ["", f"Average error: {result.mean_abs_error:.0f}°",
-		f"Correct side: {result.sides_correct} of {len(angles)}"]
-
-	near = np.abs(angles) < 35
-	if near.any() and (~near).any():
+def _format_report(trials, guesses, result, scale):
+	lines = ["Reference   Played   You said   Change played / heard"]
+	shifts_played, shifts_heard = [], []
+	for trial, guess in zip(trials, guesses):
+		played, heard = trial.offset, guess - trial.reference
+		shifts_played.append(abs(played))
+		shifts_heard.append(heard * np.sign(played))
 		lines.append(
-			f"Near the middle (under 35°): {np.mean(abs_errors[near]):.0f}° error, "
-			f"wider angles: {np.mean(abs_errors[~near]):.0f}° error")
+			f"{trial.reference:+8.0f}°{trial.angle:+8.0f}°{guess:+9.0f}°"
+			f"{played:+10.0f}° /{heard:+4.0f}°")
 
+	lines += ["", f"Moved the right way: {result.direction_correct} of {len(trials)}",
+		f"Average change played: {np.mean(shifts_played):.0f}°, "
+		f"heard: {np.mean(shifts_heard):.0f}°"]
 	if scale is not None:
-		lines.append(f"Personal strength: 1.00 -> {scale:.2f}")
-		if ratio != scale:
-			lines.append("Your answers asked for more change than the sound allows, "
-				"so the result is at its limit.")
-	if result.scatter is not None:
+		lines.append(f"Personal strength: 1.00 -> {scale:.2f} (±{result.uncertainty:.2f})")
 		lines.append(
 			f"Consistency: answers vary by about ±{result.scatter:.0f}° around the "
-			f"fitted curve, so directions closer than about {2 * result.scatter:.0f}° "
+			f"fitted model, so changes smaller than about {2 * result.scatter:.0f}° "
 			"probably can't be told apart.")
 	lines += ["", _verdict(result)]
 	return "\n".join(lines)

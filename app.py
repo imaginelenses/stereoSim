@@ -142,6 +142,7 @@ next_button.grid(column=2, row=1)
 
 TRIAL_COUNT = 10
 trials, guesses = [], []
+phase = "reference"
 previous_values = (DEFAULT_HEAD_RADIUS, DEFAULT_ILD_STRENGTH)
 
 
@@ -151,14 +152,26 @@ def set_personal_values(radius, strength):
 
 
 def begin_trial():
-    # Sound first, then the slider: the slider only records the answer
+    """Play the reference first; the slider and plot show where it is."""
+    global phase
+    phase = "reference"
     trial = trials[len(guesses)]
-    audio.update_bearing(trial.angle)
-    slider.set(0)
-    on_bearing(0)
+    audio.update_bearing(trial.reference)
+    slider.set(trial.reference)
+    on_bearing(trial.reference)
     status.set(
-        f"Sound {len(guesses) + 1} of {len(trials)}: move the slider to where "
-        "it seems to come from, then press Next.")
+        f"Sound {len(guesses) + 1} of {len(trials)}: this is the reference, "
+        "shown on the slider. Press Next to hear it change.")
+
+
+def begin_answer():
+    """Play the shifted sound; the slider starts at the reference to be moved."""
+    global phase
+    phase = "answer"
+    audio.update_bearing(trials[len(guesses)].angle)
+    status.set(
+        f"Sound {len(guesses) + 1} of {len(trials)}: it moved a little. "
+        "Move the slider to where it is now, then press Next.")
 
 
 def end_calibration(message):
@@ -202,6 +215,9 @@ def cancel_calibration():
 
 
 def next_trial():
+    if phase == "reference":
+        begin_answer()
+        return
     guesses.append(float(slider.get()))
     if len(guesses) < len(trials):
         begin_trial()

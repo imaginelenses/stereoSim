@@ -6,9 +6,9 @@ from scipy.signal import lfilter, freqz, butter, sosfilt, sosfilt_zi
 
 class Audio:
 	TEST_NOISE_RMS = 4000
-	# A narrow band makes the direction easy to pick out. It sits where the time
-	# cue is still unambiguous and the head shadow already gives a level cue.
-	TEST_BAND = (900.0, 1500.0)
+	# A narrow band makes the direction easy to pick out. It stays below 1 kHz, where
+	# the delay is unambiguous and most precisely judged.
+	TEST_BAND = (300.0, 1000.0)
 
 	def __init__(self, wavfile, bearing=0):
 		self._get_wave_file(wavfile)

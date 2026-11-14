@@ -1,0 +1,5 @@
+{
+  "note": "Known-good profile from the reference-based calibration (10 of 10 moved the right way, strength 1.15 +/- 0.03, scatter about 1 degree). Spatial effect judged very good. Copy of profile.json; the app only reads and overwrites profile.json, never this file. To reuse it, copy it over profile.json.",
+  "head_radius": 0.10374999999999998,
+  "ild_strength": 1.1527777777777777
+}
