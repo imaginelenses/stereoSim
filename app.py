@@ -13,7 +13,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.offsetbox import AnnotationBbox, OffsetImage
 
 
-from audio import Audio
+from audio import Audio, ITD
 from calibration import (
     DEFAULT_HEAD_RADIUS,
     DEFAULT_ILD_STRENGTH,
@@ -21,17 +21,68 @@ from calibration import (
 )
 
 
-# audio = Audio("./author.wav")
-audio = Audio("./piano.wav")
+audio = Audio("./author.wav")
+# audio = Audio("./piano.wav")
 
 root = tk.Tk()
 root.title("Hello App")
 # root.geometry("1000x500")
-frame = ttk.Frame(root, padding=10)
-frame.grid()
-frame.pack()
+PANEL_PADDING = 8
+SECTION_GAP = 10
+WRAP = 470  # Text wrap width that fits the 500 px wide plots
 
-fig1 = Figure(figsize=(5, 3), dpi=100)
+# The content lives in a canvas so the window can be scrolled on small screens.
+scroll_canvas = tk.Canvas(root, highlightthickness=0)
+scrollbar = ttk.Scrollbar(root, orient="vertical", command=scroll_canvas.yview)
+scroll_canvas.configure(yscrollcommand=scrollbar.set)
+scrollbar.pack(side="right", fill="y")
+scroll_canvas.pack(side="left", fill="both", expand=True)
+
+frame = ttk.Frame(scroll_canvas, padding=10)
+frame.columnconfigure(0, weight=1)
+frame_window = scroll_canvas.create_window((0, 0), window=frame, anchor="n")
+
+
+def on_frame_resized(event):
+    scroll_canvas.configure(scrollregion=scroll_canvas.bbox("all"))
+
+
+def on_canvas_resized(event):
+    # Keep the content centred when the window is wider than the content
+    scroll_canvas.coords(frame_window, event.width / 2, 0)
+
+
+def on_mouse_wheel(event):
+    if scroll_canvas.yview() == (0.0, 1.0):
+        return
+    step = -1 if (event.num == 4 or event.delta > 0) else 1
+    scroll_canvas.yview_scroll(step, "units")
+
+
+frame.bind("<Configure>", on_frame_resized)
+scroll_canvas.bind("<Configure>", on_canvas_resized)
+root.bind_all("<MouseWheel>", on_mouse_wheel)
+root.bind_all("<Button-4>", on_mouse_wheel)
+root.bind_all("<Button-5>", on_mouse_wheel)
+
+
+def section(title, row):
+    """A titled box; all boxes share one column so everything lines up."""
+    box = ttk.LabelFrame(frame, text=title, padding=PANEL_PADDING)
+    box.grid(column=0, row=row, sticky="ew", pady=(SECTION_GAP, 0))
+    box.columnconfigure(0, weight=1)
+    return box
+
+
+def describe(parent, text, row):
+    label = ttk.Label(parent, text=text, wraplength=WRAP, justify="left")
+    label.grid(column=0, row=row, sticky="w", pady=(0, 6))
+    return label
+
+
+direction = section("Direction of the sound", 0)
+
+fig1 = Figure(figsize=(5, 2.5), dpi=100)
 fig1.subplots_adjust(left=0.1, right=0.9) # Symmetric margins for the plot
 ax1 = fig1.add_subplot(111)
 ax1.set_xlim(-1.2, 1.2)
@@ -62,8 +113,8 @@ person = AnnotationBbox(
 ax1.add_artist(speaker)
 ax1.add_artist(person)
 
-canvas1 = FigureCanvasTkAgg(fig1, master=frame)
-canvas1.get_tk_widget().grid(column=0, row=0)
+canvas1 = FigureCanvasTkAgg(fig1, master=direction)
+canvas1.get_tk_widget().grid(column=0, row=1)
 
 
 def update_plot(val):
@@ -86,39 +137,50 @@ calibrating = False
 
 def on_bearing(val):
     update_plot(val)
+    angle = float(val)
+    side = "straight ahead" if abs(angle) < 0.5 else (
+        f"{abs(angle):.0f}° to the {'right' if angle > 0 else 'left'}")
+    direction_text.set(f"Sound is {side}")
     # While calibrating the slider is the user's answer, so it must not move the sound.
     if not calibrating:
         audio.update_bearing(float(val))
 
 
-ttk.Label(
-  frame, 
-  text="Move the slider to change the direction of the sound"
-  ).grid(column=0, row=1)
+describe(direction,
+         "Move the slider to place the sound between your left (-90°) and right "
+         "(+90°) ear. Only left/right is simulated: no height and no sound from "
+         "behind.", 0)
+direction_text = tk.StringVar()
+ttk.Label(direction, textvariable=direction_text, font=("TkDefaultFont", 10, "bold")
+          ).grid(column=0, row=2, pady=(6, 0))
+
+slider_row = ttk.Frame(direction)
+slider_row.grid(column=0, row=3, pady=(4, 0))
+ttk.Label(slider_row, text="Left").grid(column=0, row=0, padx=6)
 slider = ttk.Scale(
-  frame, from_=-90, to=90,
+  slider_row, from_=-90, to=90,
   value=bearing,
   orient=tk.HORIZONTAL,
-  length=350,  # Set the length of the slider
+  length=380,
   command=on_bearing
   )
-
-slider.grid(column=0, row=2)
+slider.grid(column=1, row=0)
+ttk.Label(slider_row, text="Right").grid(column=2, row=0, padx=6)
+on_bearing(bearing)
 
 def reset():
     slider.set(0)
     on_bearing(0)
 
 ttk.Button(
-    frame, text="Reset",
+    direction, text="Reset to centre",
     command=reset
-    ).grid(column=0, row=3)
+    ).grid(column=0, row=4, pady=(6, 0))
 
 
 # --- Personalization -------------------------------------------------------
 
-personalize = ttk.LabelFrame(frame, text="Personalize", padding=8)
-personalize.grid(column=0, row=4, pady=(10, 0), sticky="ew")
+personalize = section("Personalize", 1)
 
 head_radius, ild_strength = load_profile()
 audio.update_head_radius(head_radius)
@@ -131,14 +193,21 @@ def save_current():
 
 status = tk.StringVar(
     value="Not sounding right? Press Calibrate to tune the sound to you.")
+describe(personalize,
+         "Heads differ, so the same cues sound like different directions to "
+         "different people. You hear a reference at a known angle, then the same "
+         "sound shifted slightly, and move the slider to where it went. 10 answers "
+         "tune the cue strength to you (one saved profile, replaced each time).", 0)
 ttk.Label(
-    personalize, textvariable=status, wraplength=350, justify="center"
-    ).grid(column=0, row=0, columnspan=3, pady=6)
+    personalize, textvariable=status, wraplength=WRAP, justify="center"
+    ).grid(column=0, row=1, pady=6)
 
-calibrate_button = ttk.Button(personalize, text="Calibrate")
-calibrate_button.grid(column=0, row=1, columnspan=2)
-next_button = ttk.Button(personalize, text="Next", state="disabled")
-next_button.grid(column=2, row=1)
+buttons = ttk.Frame(personalize)
+buttons.grid(column=0, row=2)
+calibrate_button = ttk.Button(buttons, text="Calibrate", width=12)
+calibrate_button.grid(column=0, row=0, padx=8)
+next_button = ttk.Button(buttons, text="Next", width=12, state="disabled")
+next_button.grid(column=1, row=0, padx=8)
 
 TRIAL_COUNT = 10
 trials, guesses = [], []
@@ -239,9 +308,95 @@ def next_trial():
 calibrate_button.config(command=start_calibration)
 next_button.config(command=next_trial)
 
-ttk.Button(
-    frame, text="Quit", command=root.destroy
-    ).grid(column=0, row=5, pady=(10, 0))
+# --- Live signal view ------------------------------------------------------
+
+LIVE_SAMPLES = 240  # About 5 ms, enough to see the interaural delay
+LIVE_INTERVAL_MS = 60
+
+live = section("Live signal at the two ears", 2)
+describe(live,
+         "Last 5 ms of the sound at the left (blue) and right (orange) ear, before "
+         "the room is added. The far ear hears it later (ITD) and quieter (ILD); "
+         "straight ahead the traces are identical.", 0)
+
+fig2 = Figure(figsize=(5, 1.6), dpi=100)
+fig2.subplots_adjust(left=0.04, right=0.96, bottom=0.25, top=0.95)
+ax2 = fig2.add_subplot(111)
+ax2.set_xlabel("time (ms)")
+ax2.set_yticks([])
+left_line, = ax2.plot([], [], color="tab:blue", lw=1, label="Left ear")
+right_line, = ax2.plot([], [], color="tab:orange", lw=1, label="Right ear")
+ax2.legend(loc="upper right", fontsize=8, ncol=2)
+canvas2 = FigureCanvasTkAgg(fig2, master=live)
+canvas2.get_tk_widget().grid(column=0, row=1)
+
+readout = tk.StringVar()
+ttk.Label(live, textvariable=readout, justify="center",
+          font=("TkDefaultFont", 10, "bold")).grid(column=0, row=2, pady=(4, 0))
+
+
+def describe_cues(block, bearing):
+    itd_us = ITD.calculate_delay(audio.head_radius, abs(bearing)) * 1e6
+    rms = np.sqrt(np.mean(block.astype(float) ** 2, axis=0))
+    ild_db = 20 * np.log10((rms[1] + 1e-9) / (rms[0] + 1e-9))
+    if abs(bearing) < 1:
+        return f"ITD 0 µs, ILD {abs(ild_db):.1f} dB (centered)"
+    later = "left" if bearing > 0 else "right"
+    louder = "right" if ild_db > 0 else "left"
+    return f"ITD {itd_us:.0f} µs ({later} ear later), ILD {abs(ild_db):.1f} dB ({louder} ear louder)"
+
+
+def refresh_live():
+    block = audio.last_direct
+    if calibrating:
+        readout.set("Hidden during calibration")
+        left_line.set_data([], [])
+        right_line.set_data([], [])
+    elif block is not None and len(block) >= LIVE_SAMPLES:
+        recent = block[-LIVE_SAMPLES:].astype(float)
+        t_ms = np.arange(LIVE_SAMPLES) / audio.RATE * 1000
+        left_line.set_data(t_ms, recent[:, 0])
+        right_line.set_data(t_ms, recent[:, 1])
+        peak = max(np.abs(recent).max(), 1.0) * 1.1
+        ax2.set_xlim(0, t_ms[-1])
+        ax2.set_ylim(-peak, peak)
+        readout.set(describe_cues(block, audio.bearing))
+    canvas2.draw_idle()
+    root.after(LIVE_INTERVAL_MS, refresh_live)
+
+
+refresh_live()
+
+HOW_TEXT = (
+    "ITD (interaural time difference): the ear far from the source gets the "
+    "sound up to about 0.6 ms later, using a head-radius model.\n\n"
+    "ILD (interaural level difference): the head shadows the far ear, mostly "
+    "high frequencies, so it is quieter and duller. A loudness compensation "
+    "keeps the overall volume steady as the sound moves.\n\n"
+    "Room acoustics: a few early reflections plus a short reverb tail are added "
+    "to both ears. The room does not move with the slider, and a quieter direct "
+    "sound against a steady room makes the source seem farther away, which "
+    "pushes the sound stage out of the head. Calibration uses the dry sound so "
+    "the cues stay sharp.")
+
+
+def show_how():
+    window = tk.Toplevel(root)
+    window.title("How the sound is made")
+    ttk.Label(window, text=HOW_TEXT, wraplength=420, justify="left", padding=12).pack()
+    ttk.Button(window, text="Close", command=window.destroy).pack(pady=(0, 12))
+
+
+bottom = ttk.Frame(frame)
+bottom.grid(column=0, row=3, pady=(SECTION_GAP, 0))
+ttk.Button(bottom, text="How the sound is made", command=show_how).grid(column=0, row=0, padx=8)
+ttk.Button(bottom, text="Quit", command=root.destroy).grid(column=1, row=0, padx=8)
+
+# Open at the content size, but never taller than the screen
+root.update_idletasks()
+scroll_canvas.configure(
+    width=frame.winfo_reqwidth(),
+    height=min(frame.winfo_reqheight(), root.winfo_screenheight() - 120))
 
 audio.start()
 root.mainloop()

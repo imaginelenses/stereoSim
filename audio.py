@@ -41,6 +41,7 @@ class Audio:
 		self.test_sound = False
 		self.test_sos = None
 		self.room_enabled = True
+		self.last_direct = None  # Latest direct-path block (no room), read by the live plot
 		self.rng = np.random.default_rng()
 
 		self.OUTPUT_GAIN = 0.5 # Overall gain to leave room for near ear treble boost
@@ -141,9 +142,13 @@ class Audio:
 		else:
 			wet_left = wet_right = 0.0
 
+		direct_left = left * gain * self.DIRECT_GAIN
+		direct_right = right * gain * self.DIRECT_GAIN
+		self.last_direct = np.column_stack((direct_left, direct_right)) * self.OUTPUT_GAIN
+
 		stereo_block = np.column_stack((
-			left * gain * self.DIRECT_GAIN + wet_left,
-			right * gain * self.DIRECT_GAIN + wet_right)) * self.OUTPUT_GAIN
+			direct_left + wet_left,
+			direct_right + wet_right)) * self.OUTPUT_GAIN
 		stereo_block = np.clip(stereo_block, -32768, 32767).astype(np.int16)
 
 		return (stereo_block.tobytes(), pyaudio.paContinue)
