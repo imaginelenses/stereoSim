@@ -4,7 +4,7 @@ An interactive desktop simulator for exploring how people perceive left, right,
 and distance in sound. stereoSim renders a mono recording through a real-time
 binaural-audio pipeline and visualizes the interaural cues delivered to each ear.
 
-![stereoSim desktop interface](docs/stereosim-ui.png)
+![stereoSim interface demonstration](docs/stereosim-demo.gif)
 
 ## Highlights
 
@@ -97,7 +97,7 @@ default model.
 ├── volume-up-fill.png          # UI source icon
 ├── report_plots/               # Published plots of the signal models
 ├── docs/
-│   └── stereosim-ui.png        # Interface screenshot
+│   └── stereosim-demo.gif       # Interface demonstration
 ├── AUDIO_LICENSE.md            # Licensing for the bundled recording
 └── requirements.txt            # Python dependencies
 ```
