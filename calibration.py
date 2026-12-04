@@ -1,4 +1,3 @@
-import json
 from collections import namedtuple
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,7 +30,7 @@ PRIOR_SPREAD = 0.3  # Assumed spread of listener strength around the default
 MIN_SCALE = MIN_HEAD_RADIUS / DEFAULT_HEAD_RADIUS
 MAX_SCALE = MAX_HEAD_RADIUS / DEFAULT_HEAD_RADIUS
 
-PROFILE_PATH = Path(__file__).resolve().parent / "profile.json"
+PROFILE_PATH = Path(__file__).resolve().parent / "profile.txt"
 
 
 def make_trials(count=10, rng=None):
@@ -170,10 +169,15 @@ def _format_report(trials, guesses, result, scale):
 def load_profile(path=PROFILE_PATH):
 	"""Return the saved (head_radius, ild_strength), or defaults if none is valid."""
 	try:
-		data = json.loads(Path(path).read_text())
-		radius = float(data["head_radius"])
-		strength = float(data["ild_strength"])
-	except (OSError, ValueError, KeyError, TypeError):
+		values = {}
+		for line in Path(path).read_text().splitlines():
+			line = line.strip()
+			if line and not line.startswith("#"):
+				key, _, value = line.partition("=")
+				values[key.strip()] = float(value)
+		radius = values["head_radius"]
+		strength = values["ild_strength"]
+	except (OSError, ValueError, KeyError):
 		return DEFAULT_HEAD_RADIUS, DEFAULT_ILD_STRENGTH
 	if not (MIN_HEAD_RADIUS <= radius <= MAX_HEAD_RADIUS
 			and MIN_ILD_STRENGTH <= strength <= MAX_ILD_STRENGTH):
@@ -183,6 +187,5 @@ def load_profile(path=PROFILE_PATH):
 
 def save_profile(head_radius, ild_strength, path=PROFILE_PATH):
 	"""Save the single profile, replacing whatever was there."""
-	Path(path).write_text(json.dumps({
-		"head_radius": float(head_radius),
-		"ild_strength": float(ild_strength)}))
+	Path(path).write_text(
+		f"head_radius={float(head_radius)}\nild_strength={float(ild_strength)}\n")

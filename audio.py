@@ -33,8 +33,6 @@ class Audio:
 		self.ild_left = ILD(self.head_radius, self.RATE)
 		self.ild_right = ILD(self.head_radius, self.RATE)
 		
-		self.bearing_rad = np.deg2rad(bearing + 90) / 2
-
 		self.room = Room(self.RATE)
 		self.loudness_gain = 1.0  # Last loudness compensation gain, for ramping
 
@@ -52,7 +50,7 @@ class Audio:
 		print('Name of wave file: %s' % wavfile)
 
 		# Open wave file
-		self.wf = wave.open(wavfile, 'rb')
+		self.wf = wave.open(str(wavfile), 'rb')
 
 		# Read wave file properties
 		self.RATE        = self.wf.getframerate()     # Frame rate (frames/second)
@@ -78,8 +76,6 @@ class Audio:
 			Left: -90, Ahead: 0, Right: 90
 		"""
 		self.bearing = bearing
-		self.bearing_rad = np.deg2rad(bearing + 90) / 2
-		return
 
 	def update_head_radius(self, radius):
 		"""Update the head radius used for audio processing.
@@ -299,7 +295,6 @@ class ILD:
 	scaled by alpha, which depends on the angle between the source and the ear.
 	"""
 	ALPHA_MIN = 0.1  # Controls the maximum high-frequency attenuation
-	ALPHA_MAX = 2.0  # High-frequency gain of an ear facing the source
 	THETA_MIN = 150.0  # Angle (degrees) where the shadow is deepest
 	LOUDNESS_BAND = (300.0, 8000.0)  # Hz, where the head shadow affects perceived loudness
 

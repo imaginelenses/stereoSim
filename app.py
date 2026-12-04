@@ -1,6 +1,3 @@
-import wave
-import pyaudio
-import struct
 import tkinter as tk
 from tkinter import ttk
 from pathlib import Path
@@ -21,12 +18,13 @@ from calibration import (
 )
 
 
-audio = Audio("./author.wav")
-# audio = Audio("./piano.wav")
+# audio = Audio("./author.wav")
+audio_path = Path(__file__).resolve().with_name("piano.wav")
+audio = Audio(audio_path)
 
 root = tk.Tk()
-root.title("Hello App")
-# root.geometry("1000x500")
+root.title("stereoSim")
+
 PANEL_PADDING = 8
 SECTION_GAP = 10
 WRAP = 470  # Text wrap width that fits the 500 px wide plots

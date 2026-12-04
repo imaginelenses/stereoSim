@@ -1,2 +1,6 @@
-profile.json
+profile.txt
 __pycache__/
+.pytest_cache/
+.venv/
+*.py[cod]
+.DS_Store
